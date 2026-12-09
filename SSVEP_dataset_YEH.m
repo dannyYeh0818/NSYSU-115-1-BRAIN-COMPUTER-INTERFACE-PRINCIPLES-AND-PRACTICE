@@ -637,57 +637,21 @@ fprintf('\n================ FBCCA 3-Condition Voting Table ================\n');
 disp(votingTableFBCCA);
 fprintf('FBCCA Majority Vote Accuracy: %.2f%% (%d/%d) | 1:1:1 ties broken by score sum: %d\n', ...
     voteAcc(3), sum(votePredFB==Y), numOnsetTrials, sum(isTieFB));
+
+fprintf('\n================ CCA 3-Condition Voting Table ================\n');
+disp(votingTableCCA);
 fprintf('CCA   Majority Vote Accuracy: %.2f%% (%d/%d) | 1:1:1 ties broken by score sum: %d\n', ...
     voteAcc(2), sum(votePredCCA==Y), numOnsetTrials, sum(isTieCCA));
 
-% Draw visual table figure: vertical axis = Conditions 1..3 & Output, horizontal axis = Trial 1..N
+% Draw visual table figures for both FBCCA and CCA (stacked vertically on screen for direct comparison)
 figVoteW = min(1850, max(1000, 320 + 26*numOnsetTrials));
-figVote = figure('Color','w','Name','Oz FBCCA Voting Table', ...
-    'Position',[40 140 figVoteW 300]);
-tlVote = tiledlayout(figVote,1,1,'Padding','compact');
-axVote = nexttile(tlVote);
-hold(axVote,'on');
-axis(axVote,'ij');
+figVoteFB = localDrawVotingTableFigure(voteMatrixFB, voteRowLabels, trialColLabels, ...
+    'FBCCA', voteAcc(3), sum(votePredFB==Y), numOnsetTrials, [40 460 figVoteW 300]);
+figVoteCCA = localDrawVotingTableFigure(voteMatrixCCA, voteRowLabels, trialColLabels, ...
+    'CCA', voteAcc(2), sum(votePredCCA==Y), numOnsetTrials, [40 100 figVoteW 300]);
 
-rowColors = [1 1 1; 0.96 0.98 1.00; 1 1 1; 1.00 0.94 0.84];
-for r = 1:4
-    patch(axVote, [0.5, numOnsetTrials+0.5, numOnsetTrials+0.5, 0.5], ...
-        [r-0.5, r-0.5, r+0.5, r+0.5], rowColors(r,:), 'EdgeColor', 'none');
-end
-for c = 0:numOnsetTrials
-    line(axVote, [c+0.5, c+0.5], [0.5, 4.5], 'Color', [0.78 0.78 0.78], 'LineWidth', 0.7);
-end
-for r = 0:4
-    lw = 0.8;
-    if r==0 || r==3 || r==4, lw = 1.4; end
-    line(axVote, [0.5, numOnsetTrials+0.5], [r+0.5, r+0.5], 'Color', [0.35 0.35 0.35], 'LineWidth', lw);
-end
-
-cellFontSz = max(6.5, min(10.5, floor(480/max(numOnsetTrials,1))));
-for r = 1:4
-    fw = 'normal';
-    if r==4, fw = 'bold'; end
-    for c = 1:numOnsetTrials
-        text(axVote, c, r, sprintf('%d',voteMatrixFB(r,c)), ...
-            'HorizontalAlignment','center','VerticalAlignment','middle', ...
-            'FontSize',cellFontSz,'FontWeight',fw,'Color',[0.1 0.1 0.1]);
-    end
-end
-
-xlim(axVote,[0.5, numOnsetTrials+0.5]);
-ylim(axVote,[0.5, 4.5]);
-xticks(axVote,1:numOnsetTrials);
-xticklabels(axVote,trialColLabels);
-yticks(axVote,1:4);
-yticklabels(axVote,voteRowLabels);
-axVote.XAxisLocation = 'top';
-axVote.TickLength = [0 0];
-axVote.TickLabelInterpreter = 'none';
-xlabel(axVote,'Trial Index');
-title(axVote,sprintf('Oz FBCCA 3-Condition Voting Table | Accuracy: %.2f%% (%d/%d)', ...
-    voteAcc(3),sum(votePredFB==Y),numOnsetTrials),'Interpreter','none');
-
-exportgraphics(figVote,fullfile(outDir,'SSVEP_Oz_FBCCA_Voting_Table.png'),'Resolution',300);
+exportgraphics(figVoteFB,fullfile(outDir,'SSVEP_Oz_FBCCA_Voting_Table.png'),'Resolution',300);
+exportgraphics(figVoteCCA,fullfile(outDir,'SSVEP_Oz_CCA_Voting_Table.png'),'Resolution',300);
 writetable(votingTableFBCCA,fullfile(outDir,'SSVEP_Oz_FBCCA_Voting_Table.csv'),'WriteRowNames',true);
 writetable(votingTableCCA,fullfile(outDir,'SSVEP_Oz_CCA_Voting_Table.csv'),'WriteRowNames',true);
 save(fullfile(outDir,'SSVEP_Oz_Voting_Results.mat'), ...
@@ -773,4 +737,51 @@ for i = 1:nTrials
         votePred(i) = candidates(bestIdx);
     end
 end
+end
+
+function figVote = localDrawVotingTableFigure(voteMatrix,rowLabels,colLabels,methodName,accPct,nCorrect,nTrials,figPos)
+% Render a 4 x N visual voting table (rows = Condition 1..3 & Output; cols = Trial 1..N).
+figVote = figure('Color','w','Name',sprintf('Oz %s Voting Table',methodName),'Position',figPos);
+tlVote = tiledlayout(figVote,1,1,'Padding','compact');
+axVote = nexttile(tlVote);
+hold(axVote,'on');
+axis(axVote,'ij');
+
+rowColors = [1 1 1; 0.96 0.98 1.00; 1 1 1; 1.00 0.94 0.84];
+for r = 1:4
+    patch(axVote, [0.5, nTrials+0.5, nTrials+0.5, 0.5], ...
+        [r-0.5, r-0.5, r+0.5, r+0.5], rowColors(r,:), 'EdgeColor', 'none');
+end
+for c = 0:nTrials
+    line(axVote, [c+0.5, c+0.5], [0.5, 4.5], 'Color', [0.78 0.78 0.78], 'LineWidth', 0.7);
+end
+for r = 0:4
+    lw = 0.8;
+    if r==0 || r==3 || r==4, lw = 1.4; end
+    line(axVote, [0.5, nTrials+0.5], [r+0.5, r+0.5], 'Color', [0.35 0.35 0.35], 'LineWidth', lw);
+end
+
+cellFontSz = max(6.5, min(10.5, floor(480/max(nTrials,1))));
+for r = 1:4
+    fw = 'normal';
+    if r==4, fw = 'bold'; end
+    for c = 1:nTrials
+        text(axVote, c, r, sprintf('%d',voteMatrix(r,c)), ...
+            'HorizontalAlignment','center','VerticalAlignment','middle', ...
+            'FontSize',cellFontSz,'FontWeight',fw,'Color',[0.1 0.1 0.1]);
+    end
+end
+
+xlim(axVote,[0.5, nTrials+0.5]);
+ylim(axVote,[0.5, 4.5]);
+xticks(axVote,1:nTrials);
+xticklabels(axVote,colLabels);
+yticks(axVote,1:4);
+yticklabels(axVote,rowLabels);
+axVote.XAxisLocation = 'top';
+axVote.TickLength = [0 0];
+axVote.TickLabelInterpreter = 'none';
+xlabel(axVote,'Trial Index');
+title(axVote,sprintf('Oz %s 3-Condition Voting Table | Accuracy: %.2f%% (%d/%d)', ...
+    methodName,accPct,nCorrect,nTrials),'Interpreter','none');
 end
