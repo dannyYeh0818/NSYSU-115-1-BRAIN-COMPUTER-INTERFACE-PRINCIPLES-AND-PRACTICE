@@ -1,13 +1,14 @@
-%% Sudoku SSVEP - Oz 1-s Sub-Trial Time-Domain Averaging (1-3 s & 1-4 s), Spectrogram, CCA and FBCCA
+%% Sudoku SSVEP - Oz 3-Condition Analysis & Majority Voting (1-3 s Avg, 1-4 s Avg, Direct 4.5 s)
 % Requires EEGLAB and firfilt for original continuous SET files.
-% Slices each stimulation onset (0-4 s from Event 11) into four 1-s sub-trials
-% (0-1 s, 1-2 s, 2-3 s, 3-4 s), performs two time-domain averages per trial:
-%   1) 1-3 s average (sub-trials 1..3)
-%   2) 1-4 s average (sub-trials 1..4)
-% STFT (0.5 s window, 75% overlap, NFFT = 2*Fs) and FIR filter bank use base MATLAB.
+% Evaluates three conditions on the exact same retained onset trials, then runs majority voting:
+%   1) Avg1to3sec   : Slice 0-4 s into four 1-s sub-trials, average sub-trials 1..3 (0-3 s -> 1 s)
+%   2) Avg1to4sec   : Slice 0-4 s into four 1-s sub-trials, average sub-trials 1..4 (0-4 s -> 1 s)
+%   3) NoAvg4p5sec  : Original un-sliced 0-4.5 s trial directly without averaging (4.5 s)
+%   4) Majority Vote: 3-condition majority vote (1:1:1 ties broken by 3-condition score sum)
+% STFT and symmetric FIR filter bank use base MATLAB (no Signal Processing Toolbox).
 clear; clc; close all;
 
-%% 1. Load the preprocessed EEGLAB SET file and extract 0-4 s (four 1-s sub-trials)
+%% 1. Load the preprocessed EEGLAB SET file (0-4.5 s window covering both 4.5 s and 4 x 1-s sub-trials)
 if exist('pop_loadset','file') ~= 2
     eeglab;
 end
@@ -18,10 +19,9 @@ EEG = eeg_checkset(EEG);
 Fs = EEG.srate;
 chanLabels = {EEG.chanlocs.labels};
 freq = [16 9 10 11 12 13 14 15 8];
-subTrialSec = 1; % 1 second per sub-trial
-numSubTrials = 4; % 4 sub-trials per onset: 0-1, 1-2, 2-3, 3-4 s
-extractWindow = [0, subTrialSec*numSubTrials]; % [0 4] s from Event 11 (end exclusive)
-analysisWindow = [0, subTrialSec]; % Each averaged waveform is 1 s long ([0 1] s)
+fullWindow = [0 4.5];    % Original 4.5-s window from Event 11 (end exclusive)
+subTrialSec = 1;         % 1 second per sliced sub-trial
+numSubTrials = 4;        % 4 sub-trials from 0-4 s: 0-1, 1-2, 2-3, 3-4 s
 answerCodes = 201:209;   % Digit 1..9: change only if confirmed by stimulus code
 artifactLimitUV = 100;   % Oz peak absolute amplitude limit (uV)
 
@@ -30,7 +30,7 @@ assert(numel(answerCodes)==9 && numel(unique(answerCodes))==9, ...
 assert(isscalar(artifactLimitUV) && artifactLimitUV>0, ...
     'artifactLimitUV must be positive.');
 
-% Use the labels stored by Sudoku_SSVEP_Preprocessing_4p5sec.m (or compatible preprocessing).
+% Use the labels stored by Sudoku_SSVEP_Preprocessing_4p5sec.m.
 % The answer event occurs AFTER stimulation; it may not exist inside an epoch.
 if isfield(EEG,'etc') && isfield(EEG.etc,'sudoku') && ...
         isfield(EEG.etc.sudoku,'labels')
@@ -56,19 +56,17 @@ if isfield(EEG,'etc') && isfield(EEG.etc,'sudoku') && ...
         end
     end
 
-    % Make sure artifact rejection covered at least the 0-4 s extraction window
-    % (accepts existing [0 4.5] preprocessed SET files as well as [0 4] SET files).
-    assert(isfield(info,'analysisWindow') && numel(info.analysisWindow)==2 && ...
-        double(info.analysisWindow(1))<=extractWindow(1) && ...
-        double(info.analysisWindow(2))>=extractWindow(2), ...
-        'Preprocessed SET analysisWindow must cover at least 0-4 s. Re-run preprocessing on continuous EEG.');
+    % Make sure artifact rejection was performed over the 0-4.5 s window.
+    assert(isfield(info,'analysisWindow') && ...
+        isequal(double(info.analysisWindow(:))', fullWindow), ...
+        'Re-run Sudoku_SSVEP_Preprocessing_4p5sec.m on continuous EEG first.');
 
     subLen = round(subTrialSec*Fs);
-    N = numSubTrials*subLen;
-    i0 = round((extractWindow(1)-EEG.xmin)*Fs)+1;
+    i0 = round((fullWindow(1)-EEG.xmin)*Fs)+1;
+    N = round(diff(fullWindow)*Fs);
     idx = i0:(i0+N-1);
     assert(idx(1)>=1 && idx(end)<=EEG.pnts, ...
-        'The SET epochs do not contain the 0-4 s extraction window.');
+        'The SET epochs do not contain the 0-4.5 s analysis window.');
     X = EEG.data(:,idx,:);
 else
     % Fallback for ORIGINAL CONTINUOUS SET files with hardware events.
@@ -100,7 +98,7 @@ else
     boundary = strcmpi(types,'boundary') | codes==-99;
     starts = find(codes==11);
     subLen = round(subTrialSec*Fs);
-    N = numSubTrials*subLen;
+    N = round(diff(fullWindow)*Fs);
     X = zeros(EEG.nbchan,N,0,'single');
     Y = zeros(0,1);
     answerEvent = zeros(0,1);
@@ -160,11 +158,11 @@ else
             continue;
         end
 
-        % Verify that the complete requested 4 s (four 1-s sub-trials) is available BEFORE Event 20.
-        i0 = round(lat(a)+extractWindow(1)*Fs);
+        % Verify that the complete requested 4.5 s is available BEFORE Event 20.
+        i0 = round(lat(a)+fullWindow(1)*Fs);
         idx = i0:(i0+N-1);
         if idx(1)<1 || idx(end)>EEG.pnts || idx(end)>=lat(b)
-            reason(j) = "Incomplete 4 s stimulation window";
+            reason(j) = "Incomplete 4.5 s stimulation window";
             continue;
         end
         d = double(EEG.data(:,idx));
@@ -178,7 +176,11 @@ else
             reason(j) = "Oz artifact above threshold";
             continue;
         end
-        xOzSubs = reshape(xOz,subLen,numSubTrials);
+        if norm(xOz-mean(xOz))==0
+            reason(j) = "Flat Oz signal";
+            continue;
+        end
+        xOzSubs = reshape(xOz(1:numSubTrials*subLen),subLen,numSubTrials);
         if any(sqrt(sum((xOzSubs-mean(xOzSubs,1)).^2,1))==0)
             reason(j) = "Flat Oz signal in 1-s sub-trial";
             continue;
@@ -208,13 +210,13 @@ Y = Y(:);
 numOnsetTrials = numel(Y);
 assert(~isempty(Y) && size(X,3)==numOnsetTrials && all(ismember(Y,1:9)), ...
     'EEG trial count and answer labels do not match.');
-assert(abs(subLen/Fs - subTrialSec)<1e-6, ...
-    'Sampling rate must yield an exact integer number of samples per 1-s sub-trial.');
+assert(numSubTrials*subLen<=size(X,2) && abs(subLen/Fs - subTrialSec)<1e-6, ...
+    'Sampling rate must yield an exact integer number of samples per 1-s sub-trial within 0-4.5 s.');
 assert(numel(freq)==9 && all(isfinite(freq)) && all(freq>0) && ...
     numel(unique(freq))==9, 'Expected nine distinct positive target frequencies.');
 assert(2*max(freq)<Fs/2,'Sampling rate is too low for two reference harmonics.');
 
-%% 2. Find Oz channel and slice each onset into four 1-s sub-trials
+%% 2. Find Oz channel and prepare both 4.5-s full trials and 4 x 1-s sub-trials
 wanted = {'Oz'};
 [found, ch] = ismember(lower(string(wanted)), ...
     lower(strtrim(string(chanLabels))));
@@ -225,64 +227,84 @@ ch = ch(found);
 channelNames = wanted(found);
 assert(~isempty(ch), 'Oz channel not found. Check chanLabels.');
 
-% Reshape 0-4 s Oz data into four consecutive 1-s sub-trials per onset event:
+% Full 0-4.5 s Oz waveform per onset trial (used directly by Condition 3: NoAvg4p5sec)
+OzFull = reshape(double(X(ch,:,:)),size(X,2),numOnsetTrials);
+assert(all(isfinite(OzFull(:))), 'Non-finite values in Oz data.');
+
+% Slice 0-4 s of each onset trial into four 1-s sub-trials (used by Conditions 1 & 2):
 %   OzSubTrials(:, 1, i): 0-1 s (Sub-trial 1)
 %   OzSubTrials(:, 2, i): 1-2 s (Sub-trial 2)
 %   OzSubTrials(:, 3, i): 2-3 s (Sub-trial 3)
 %   OzSubTrials(:, 4, i): 3-4 s (Sub-trial 4)
-OzSubTrials = reshape(double(X(ch,:,:)),subLen,numSubTrials,numOnsetTrials);
-assert(all(isfinite(OzSubTrials(:))), 'Non-finite values in Oz data.');
+OzSubTrials = reshape(OzFull(1:numSubTrials*subLen,:),subLen,numSubTrials,numOnsetTrials);
 OzSubTrials = OzSubTrials - mean(OzSubTrials,1); % Remove DC per 1-s sub-trial
-fprintf('Sliced %d retained onset trials into %d x 1-s sub-trials (%d total 1-s segments, %d samples/segment).\n', ...
-    numOnsetTrials,numSubTrials,numSubTrials*numOnsetTrials,subLen);
+fprintf('Prepared %d retained onset trials: full 4.5-s trials (%d samples) and %d x 1-s sub-trials (%d samples each).\n', ...
+    numOnsetTrials,size(OzFull,1),numSubTrials,subLen);
 
 outDir = fullfile(path,'SSVEP_Oz_NoToolbox');
 if ~isfolder(outDir), mkdir(outDir); end
 
-% Define the two time-domain averaging conditions across the 1-s sub-trials:
-%   1) 1-3 s average: sub-trials 1..3 (0-1 s, 1-2 s, 2-3 s)
-%   2) 1-4 s average: sub-trials 1..4 (0-1 s, 1-2 s, 2-3 s, 3-4 s)
+% Define the three evaluation conditions:
+%   1) Avg1to3sec  : Time-domain average of 1-s sub-trials 1..3 (0-1, 1-2, 2-3 s) -> 1 s waveform
+%   2) Avg1to4sec  : Time-domain average of 1-s sub-trials 1..4 (0-1, 1-2, 2-3, 3-4 s) -> 1 s waveform
+%   3) NoAvg4p5sec : Original un-sliced 0-4.5 s waveform directly without averaging -> 4.5 s waveform
 conditions = struct( ...
-    'tag',       {'Avg1to3sec', 'Avg1to4sec'}, ...
-    'label',     {'1-3 s Average (Sub-trials 1-3)', '1-4 s Average (Sub-trials 1-4)'}, ...
-    'shortName', {'1-3s Avg', '1-4s Avg'}, ...
-    'subIdx',    {1:3, 1:4});
+    'tag',         {'Avg1to3sec', 'Avg1to4sec', 'NoAvg4p5sec'}, ...
+    'winSuffix',   {'0p5secWin', '0p5secWin', '2secWin'}, ...
+    'label',       {'1-3 s Average (Sub-trials 1-3)', '1-4 s Average (Sub-trials 1-4)', 'No Average (Original 0-4.5 s)'}, ...
+    'shortName',   {'1-3s Avg', '1-4s Avg', 'NoAvg 4.5s'}, ...
+    'modeDesc',    {'Sub-trials 1-3 (0-3 s avg -> 1 s)', 'Sub-trials 1-4 (0-4 s avg -> 1 s)', 'Direct 0-4.5 s (no slicing/averaging)'}, ...
+    'isAveraged',  {true, true, false}, ...
+    'subIdx',      {1:3, 1:4, []}, ...
+    'trialWindow', {[0 1], [0 1], fullWindow}, ...
+    'stftWinSec',  {0.5, 0.5, 2.0}, ...
+    'timeLabel',   {'Time within averaged 1-s trial (s)', 'Time within averaged 1-s trial (s)', 'Time from stimulation onset (s)'});
 
 numConds = numel(conditions);
-condCol = strings(numConds,1);
-subTrialCol = strings(numConds,1);
-nTrialsCol = zeros(numConds,1);
-psdAccCol = zeros(numConds,1);
-ccaAccCol = zeros(numConds,1);
-fbAccCol = zeros(numConds,1);
-diffAccCol = zeros(numConds,1);
+numSummaryRows = numConds + 1; % 3 conditions + 1 majority-vote row
+condCol = strings(numSummaryRows,1);
+windowModeCol = strings(numSummaryRows,1);
+nTrialsCol = zeros(numSummaryRows,1);
+psdAccCol = zeros(numSummaryRows,1);
+ccaAccCol = zeros(numSummaryRows,1);
+fbAccCol = zeros(numSummaryRows,1);
+diffAccCol = zeros(numSummaryRows,1);
 condOutputs = repmat(struct( ...
-    'tag','', 'label','', 'avgSubTrials',[], 'D',[], 'f',[], 'T',[], ...
+    'tag','', 'label','', 'avgSubTrials',[], 'analysisWindow',[], 'D',[], 'f',[], 'T',[], ...
     'meanPSD',[], 'meanTF',[], 'TFdB',[], 'psdScore',[], 'ccaScore',[], ...
     'fbScore',[], 'predPSD',[], 'predCCA',[], 'predFB',[], 'accuracy',[], ...
     'CM',[], 'results',table()), numConds, 1);
 
 for cIdx = 1:numConds
     condTag = conditions(cIdx).tag;
+    winSuffix = conditions(cIdx).winSuffix;
+    fileStem = sprintf('%s_%s',condTag,winSuffix);
     condLabel = conditions(cIdx).label;
     condShort = conditions(cIdx).shortName;
     avgSubTrials = conditions(cIdx).subIdx;
-    figOffset = 40*(cIdx-1);
+    analysisWindow = conditions(cIdx).trialWindow;
+    stftWinSec = conditions(cIdx).stftWinSec;
+    figOffset = 35*(cIdx-1);
 
     fprintf('\n============================================================\n');
     fprintf('Condition %d/%d: %s\n',cIdx,numConds,condLabel);
     fprintf('============================================================\n');
 
-    % Time-domain waveform averaging across selected 1-s sub-trials within each onset trial.
-    % Target frequencies (8-16 Hz) are integers, so phase aligns across every 1-s block.
-    D = reshape(mean(OzSubTrials(:,avgSubTrials,:),2),subLen,numOnsetTrials);
-    D = D - mean(D,1); % Remove residual DC per averaged 1-s trial
+    if conditions(cIdx).isAveraged
+        % Time-domain waveform averaging across selected 1-s sub-trials within each onset trial.
+        D = reshape(mean(OzSubTrials(:,avgSubTrials,:),2),subLen,numOnsetTrials);
+    else
+        % Original un-sliced 0-4.5 s trial directly without averaging.
+        D = OzFull;
+    end
+    D = D - mean(D,1); % Remove DC separately per trial
 
-    %% 3. Spectrogram: PSD of Oz for every averaged 1-s trial
-    % 0.5 s Hamming window, 75% overlap, NFFT zero-padded to 2*Fs (0.5 Hz bin spacing).
-    window = round(0.5*Fs); % 125 samples at Fs = 250 Hz
-    noverlap = round(0.75*window); % 94 samples at Fs = 250 Hz (~0.124 s hop)
-    nfft = max(window,round(2*Fs)); % 500 points at Fs = 250 Hz (0.5 Hz frequency grid)
+    %% 3. Spectrogram: PSD of Oz for every trial
+    % Avg conditions (1 s trial) : 0.5 s Hamming window, 75% overlap, NFFT = 2*Fs (0.5 Hz grid).
+    % Direct 4.5 s condition     : 2.0 s Hamming window, 75% overlap, NFFT = 2*Fs (0.5 Hz grid).
+    window = round(stftWinSec*Fs);
+    noverlap = round(0.75*window);
+    nfft = max(window,round(2*Fs));
     assert(size(D,1)>=window,'Analysis data are shorter than the window.');
     win = 0.54 - 0.46*cos(2*pi*(0:window-1)'/window);
     for k = 1:numOnsetTrials
@@ -292,9 +314,9 @@ for cIdx = 1:numConds
         end
         P(:,:,k) = p; % Frequency x time x trial (uV^2/Hz)
     end
-    T = T + analysisWindow(1); % Seconds within 1-s averaged trial [0, 1]
-    fprintf('Fs = %.2f Hz, Trial = %.2f s, Window = %d, Overlap = %d, NFFT = %d\n', ...
-        Fs,subTrialSec,window,noverlap,nfft);
+    T = T + analysisWindow(1);
+    fprintf('Fs = %.2f Hz, Trial = %.2f s, Window = %d (%.2f s), Overlap = %d, NFFT = %d\n', ...
+        Fs,diff(analysisWindow),window,stftWinSec,noverlap,nfft);
 
     %% 4. Average PSD in linear power, grouped by target digit
     meanTF = nan(numel(f),numel(T),9);
@@ -316,7 +338,7 @@ for cIdx = 1:numConds
 
     %% 5. Draw nine PSD line plots (Oz only)
     fig1 = figure('Color','w','Name',sprintf('Oz PSD (%s)',condShort), ...
-        'Position',[80+figOffset 80 1200 800]);
+        'Position',[70+figOffset 80 1200 800]);
     tl1 = tiledlayout(3,3,'TileSpacing','compact','Padding','compact');
     for k = 1:9
         ax = nexttile(tl1); hold(ax,'on');
@@ -334,7 +356,7 @@ for cIdx = 1:numConds
     end
     xlabel(tl1,'Frequency (Hz)');
     ylabel(tl1,'PSD (\muV^2/Hz)');
-    title(tl1,sprintf('Oz - Mean PSD from Spectrogram (0.5 s window) | %s',condLabel));
+    title(tl1,sprintf('Oz - Mean PSD from Spectrogram (%g s window) | %s',stftWinSec,condLabel));
 
     %% 6. Draw nine time-frequency maps (common dB scale)
     % Convert only AFTER averaging the linear PSD.
@@ -344,7 +366,7 @@ for cIdx = 1:numConds
     cl = [min(showValues(:)) max(showValues(:))];
     if cl(1)==cl(2), cl = cl+[-1 1]; end
     fig2 = figure('Color','w','Name',sprintf('Oz Spectrogram (%s)',condShort), ...
-        'Position',[100+figOffset 70 1200 800]);
+        'Position',[90+figOffset 70 1200 800]);
     tl2 = tiledlayout(3,3,'TileSpacing','compact','Padding','compact');
     colormap(fig2,turbo(256));
     for k = 1:9
@@ -365,21 +387,21 @@ for cIdx = 1:numConds
     cb = colorbar(ax);
     cb.Layout.Tile = 'east';
     cb.Label.String = 'PSD (dB re 1 \muV^2/Hz)';
-    xlabel(tl2,'Time within averaged 1-s trial (s)');
+    xlabel(tl2,conditions(cIdx).timeLabel);
     ylabel(tl2,'Frequency (Hz)');
-    title(tl2,sprintf('Oz - Mean Spectrogram (0.5 s window) | %s',condLabel));
+    title(tl2,sprintf('Oz - Mean Spectrogram (%g s window) | %s',stftWinSec,condLabel));
 
     %% 7. Save spectrogram figures and numerical data
-    exportgraphics(fig1,fullfile(outDir,sprintf('SSVEP_Oz_PSD_%s_0p5secWin.png',condTag)),'Resolution',300);
-    exportgraphics(fig2,fullfile(outDir,sprintf('SSVEP_Oz_Spectrogram_%s_0p5secWin.png',condTag)),'Resolution',300);
-    save(fullfile(outDir,sprintf('SSVEP_Oz_Spectrogram_%s_0p5secWin.mat',condTag)), ...
-        'P','D','OzSubTrials','avgSubTrials','condLabel','meanPSD','meanTF','TFdB', ...
+    exportgraphics(fig1,fullfile(outDir,sprintf('SSVEP_Oz_PSD_%s.png',fileStem)),'Resolution',300);
+    exportgraphics(fig2,fullfile(outDir,sprintf('SSVEP_Oz_Spectrogram_%s.png',fileStem)),'Resolution',300);
+    save(fullfile(outDir,sprintf('SSVEP_Oz_Spectrogram_%s.mat',fileStem)), ...
+        'P','D','OzFull','OzSubTrials','avgSubTrials','condLabel','meanPSD','meanTF','TFdB', ...
         'f','T','Y','freq','trialCount','Fs','window','noverlap','nfft', ...
-        'channelNames','analysisWindow','extractWindow','subTrialSec','numSubTrials');
+        'channelNames','analysisWindow','fullWindow','subTrialSec','numSubTrials');
     fprintf('Oz spectrogram analysis (%s) saved in %s\n',condShort,outDir);
 
     %% 8. Oz-only FBCCA, standard CCA and target-bin PSD comparison
-    % Offline analysis on the 1-s time-domain averaged trial.
+    % Offline analysis. Filter-bank parameters adapted to the 1-45 Hz input.
     % Reference: Chen et al., J Neural Eng 12 (2015) 046008.
     assert(Fs/2>40,'FBCCA requires a sampling rate above 80 Hz.');
     subbands = [6 40; 14 40; 22 40];
@@ -404,7 +426,7 @@ for cIdx = 1:numConds
     end
 
     % Symmetric windowed-sinc FIR bandpass with centered convolution.
-    % Filter complete 1-s averaged windows independently with reflected endpoints.
+    % Filter complete trial windows independently with reflected endpoints.
     firOrder = 2*min(round(Fs/2),size(D,1)-1);
     Dfb = zeros(size(D,1),numTrials,numBands);
     for m = 1:numBands
@@ -419,7 +441,7 @@ for cIdx = 1:numConds
     for i = 1:numTrials
         x = D(:,i) - mean(D(:,i));
         nx = norm(x);
-        if nx==0, error('Flat Oz signal in averaged trial %d (%s).',i,condShort); end
+        if nx==0, error('Flat Oz signal in trial %d (%s).',i,condShort); end
         for k = 1:9
             [~,bin] = min(abs(f-freq(k)));
             psdScore(i,k) = trialPSD(bin,i);
@@ -473,7 +495,7 @@ for cIdx = 1:numConds
         if any(Y==k), meanFB(k,:) = mean(fbScore(Y==k,:),1); end
     end
     fig3 = figure('Color','w','Name',sprintf('Oz FBCCA scores (%s)',condShort), ...
-        'Position',[120+figOffset 60 1200 800]);
+        'Position',[110+figOffset 60 1200 800]);
     tl3 = tiledlayout(3,3,'TileSpacing','compact','Padding','compact');
     scoreMax = max(1.05*max(fbScore(:)),eps);
     for k = 1:9
@@ -527,19 +549,18 @@ for cIdx = 1:numConds
     title(ax,sprintf('Oz classification comparison (%s) | n=%d',condShort,numTrials));
 
     %% 11. Export FBCCA analysis
-    exportgraphics(fig3,fullfile(outDir,sprintf('SSVEP_Oz_FBCCA_Scores_%s_0p5secWin.png',condTag)),'Resolution',300);
-    exportgraphics(fig4,fullfile(outDir,sprintf('SSVEP_Oz_FBCCA_Confusion_%s_0p5secWin.png',condTag)),'Resolution',300);
-    exportgraphics(fig5,fullfile(outDir,sprintf('SSVEP_Oz_Accuracy_Comparison_%s_0p5secWin.png',condTag)),'Resolution',300);
-    writetable(results,fullfile(outDir,sprintf('SSVEP_Oz_FBCCA_Results_%s_0p5secWin.csv',condTag)));
-    save(fullfile(outDir,sprintf('SSVEP_Oz_FBCCA_%s_0p5secWin.mat',condTag)), ...
+    exportgraphics(fig3,fullfile(outDir,sprintf('SSVEP_Oz_FBCCA_Scores_%s.png',fileStem)),'Resolution',300);
+    exportgraphics(fig4,fullfile(outDir,sprintf('SSVEP_Oz_FBCCA_Confusion_%s.png',fileStem)),'Resolution',300);
+    exportgraphics(fig5,fullfile(outDir,sprintf('SSVEP_Oz_Accuracy_Comparison_%s.png',fileStem)),'Resolution',300);
+    writetable(results,fullfile(outDir,sprintf('SSVEP_Oz_FBCCA_Results_%s.csv',fileStem)));
+    save(fullfile(outDir,sprintf('SSVEP_Oz_FBCCA_%s.mat',fileStem)), ...
         'Y','freq','Fs','subbands','firOrder','numHarmonics','weights','rho','psdScore', ...
         'ccaScore','fbScore','meanFB','predPSD','predCCA','predFB','accuracy','CM', ...
-        'results','analysisWindow','extractWindow','avgSubTrials','condLabel');
+        'results','analysisWindow','fullWindow','avgSubTrials','condLabel');
     fprintf('FBCCA results (%s) saved in %s\n',condShort,outDir);
 
     condCol(cIdx) = string(condLabel);
-    subTrialCol(cIdx) = string(sprintf('%d-%d (%d-%d s)', ...
-        avgSubTrials(1),avgSubTrials(end),avgSubTrials(1)-1,avgSubTrials(end)));
+    windowModeCol(cIdx) = string(conditions(cIdx).modeDesc);
     nTrialsCol(cIdx) = numTrials;
     psdAccCol(cIdx) = accuracy(1);
     ccaAccCol(cIdx) = accuracy(2);
@@ -549,6 +570,7 @@ for cIdx = 1:numConds
     condOutputs(cIdx).tag = condTag;
     condOutputs(cIdx).label = condLabel;
     condOutputs(cIdx).avgSubTrials = avgSubTrials;
+    condOutputs(cIdx).analysisWindow = analysisWindow;
     condOutputs(cIdx).D = D;
     condOutputs(cIdx).f = f;
     condOutputs(cIdx).T = T;
@@ -566,14 +588,121 @@ for cIdx = 1:numConds
     condOutputs(cIdx).results = results;
 end
 
-%% 12. Summary accuracy comparison across 1-3 s Avg and 1-4 s Avg
-summaryTable = table(condCol,subTrialCol,nTrialsCol,psdAccCol,ccaAccCol,fbAccCol,diffAccCol, ...
-    'VariableNames',{'Condition','AveragedSubTrials','NumTrials','PSD_Accuracy_Pct', ...
+%% 12. 3-Condition Majority Voting (rows = Condition 1, 2, 3 & Output; cols = Trial 1..N)
+% Majority vote across the 3 conditions; 1:1:1 ties are broken by highest 3-condition score sum.
+[votePredFB, isTieFB, voteCountsFB, sumScoreFB] = localMajorityVote( ...
+    [condOutputs(1).predFB, condOutputs(2).predFB, condOutputs(3).predFB], ...
+    condOutputs(1).fbScore, condOutputs(2).fbScore, condOutputs(3).fbScore);
+[votePredCCA, isTieCCA, voteCountsCCA, sumScoreCCA] = localMajorityVote( ...
+    [condOutputs(1).predCCA, condOutputs(2).predCCA, condOutputs(3).predCCA], ...
+    condOutputs(1).ccaScore, condOutputs(2).ccaScore, condOutputs(3).ccaScore);
+[votePredPSD, isTiePSD, ~, ~] = localMajorityVote( ...
+    [condOutputs(1).predPSD, condOutputs(2).predPSD, condOutputs(3).predPSD], ...
+    condOutputs(1).psdScore, condOutputs(2).psdScore, condOutputs(3).psdScore);
+
+voteAcc = 100*[mean(votePredPSD==Y), mean(votePredCCA==Y), mean(votePredFB==Y)];
+condCol(numSummaryRows) = "Majority Vote (Cond 1-3)";
+windowModeCol(numSummaryRows) = "Majority vote (tie -> sum of 3 scores)";
+nTrialsCol(numSummaryRows) = numOnsetTrials;
+psdAccCol(numSummaryRows) = voteAcc(1);
+ccaAccCol(numSummaryRows) = voteAcc(2);
+fbAccCol(numSummaryRows) = voteAcc(3);
+diffAccCol(numSummaryRows) = voteAcc(3) - voteAcc(2);
+
+voteRowLabels = { ...
+    'Condition 1 (Avg1to3sec_0p5secWin)', ...
+    'Condition 2 (Avg1to4sec_0p5secWin)', ...
+    'Condition 3 (NoAvg4p5sec_2secWin)', ...
+    'Output'};
+trialVarNames = arrayfun(@(q) sprintf('Trial_%d',q), 1:numOnsetTrials, 'UniformOutput', false);
+trialColLabels = arrayfun(@(q) sprintf('%d',q), 1:numOnsetTrials, 'UniformOutput', false);
+
+voteMatrixFB = [ ...
+    condOutputs(1).predFB(:)'; ...
+    condOutputs(2).predFB(:)'; ...
+    condOutputs(3).predFB(:)'; ...
+    votePredFB(:)'];
+votingTableFBCCA = array2table(voteMatrixFB, ...
+    'RowNames', voteRowLabels, 'VariableNames', trialVarNames);
+
+voteMatrixCCA = [ ...
+    condOutputs(1).predCCA(:)'; ...
+    condOutputs(2).predCCA(:)'; ...
+    condOutputs(3).predCCA(:)'; ...
+    votePredCCA(:)'];
+votingTableCCA = array2table(voteMatrixCCA, ...
+    'RowNames', voteRowLabels, 'VariableNames', trialVarNames);
+
+fprintf('\n================ FBCCA 3-Condition Voting Table ================\n');
+disp(votingTableFBCCA);
+fprintf('FBCCA Majority Vote Accuracy: %.2f%% (%d/%d) | 1:1:1 ties broken by score sum: %d\n', ...
+    voteAcc(3), sum(votePredFB==Y), numOnsetTrials, sum(isTieFB));
+fprintf('CCA   Majority Vote Accuracy: %.2f%% (%d/%d) | 1:1:1 ties broken by score sum: %d\n', ...
+    voteAcc(2), sum(votePredCCA==Y), numOnsetTrials, sum(isTieCCA));
+
+% Draw visual table figure: vertical axis = Conditions 1..3 & Output, horizontal axis = Trial 1..N
+figVoteW = min(1850, max(1000, 320 + 26*numOnsetTrials));
+figVote = figure('Color','w','Name','Oz FBCCA Voting Table', ...
+    'Position',[40 140 figVoteW 300]);
+tlVote = tiledlayout(figVote,1,1,'Padding','compact');
+axVote = nexttile(tlVote);
+hold(axVote,'on');
+axis(axVote,'ij');
+
+rowColors = [1 1 1; 0.96 0.98 1.00; 1 1 1; 1.00 0.94 0.84];
+for r = 1:4
+    patch(axVote, [0.5, numOnsetTrials+0.5, numOnsetTrials+0.5, 0.5], ...
+        [r-0.5, r-0.5, r+0.5, r+0.5], rowColors(r,:), 'EdgeColor', 'none');
+end
+for c = 0:numOnsetTrials
+    line(axVote, [c+0.5, c+0.5], [0.5, 4.5], 'Color', [0.78 0.78 0.78], 'LineWidth', 0.7);
+end
+for r = 0:4
+    lw = 0.8;
+    if r==0 || r==3 || r==4, lw = 1.4; end
+    line(axVote, [0.5, numOnsetTrials+0.5], [r+0.5, r+0.5], 'Color', [0.35 0.35 0.35], 'LineWidth', lw);
+end
+
+cellFontSz = max(6.5, min(10.5, floor(480/max(numOnsetTrials,1))));
+for r = 1:4
+    fw = 'normal';
+    if r==4, fw = 'bold'; end
+    for c = 1:numOnsetTrials
+        text(axVote, c, r, sprintf('%d',voteMatrixFB(r,c)), ...
+            'HorizontalAlignment','center','VerticalAlignment','middle', ...
+            'FontSize',cellFontSz,'FontWeight',fw,'Color',[0.1 0.1 0.1]);
+    end
+end
+
+xlim(axVote,[0.5, numOnsetTrials+0.5]);
+ylim(axVote,[0.5, 4.5]);
+xticks(axVote,1:numOnsetTrials);
+xticklabels(axVote,trialColLabels);
+yticks(axVote,1:4);
+yticklabels(axVote,voteRowLabels);
+axVote.XAxisLocation = 'top';
+axVote.TickLength = [0 0];
+axVote.TickLabelInterpreter = 'none';
+xlabel(axVote,'Trial Index');
+title(axVote,sprintf('Oz FBCCA 3-Condition Voting Table | Accuracy: %.2f%% (%d/%d)', ...
+    voteAcc(3),sum(votePredFB==Y),numOnsetTrials),'Interpreter','none');
+
+exportgraphics(figVote,fullfile(outDir,'SSVEP_Oz_FBCCA_Voting_Table.png'),'Resolution',300);
+writetable(votingTableFBCCA,fullfile(outDir,'SSVEP_Oz_FBCCA_Voting_Table.csv'),'WriteRowNames',true);
+writetable(votingTableCCA,fullfile(outDir,'SSVEP_Oz_CCA_Voting_Table.csv'),'WriteRowNames',true);
+save(fullfile(outDir,'SSVEP_Oz_Voting_Results.mat'), ...
+    'votingTableFBCCA','votingTableCCA','voteMatrixFB','voteMatrixCCA', ...
+    'votePredFB','votePredCCA','votePredPSD','isTieFB','isTieCCA','isTiePSD', ...
+    'voteCountsFB','voteCountsCCA','sumScoreFB','sumScoreCCA','voteAcc','Y','freq');
+
+%% 13. Summary accuracy comparison across all 3 conditions + Majority Vote
+summaryTable = table(condCol,windowModeCol,nTrialsCol,psdAccCol,ccaAccCol,fbAccCol,diffAccCol, ...
+    'VariableNames',{'Condition','WindowProcessing','NumTrials','PSD_Accuracy_Pct', ...
     'CCA_Accuracy_Pct','FBCCA_Accuracy_Pct','FBCCA_minus_CCA_Pct'});
-fprintf('\n================ Summary Comparison ================\n');
+fprintf('\n================ 3-Condition + Voting Summary Comparison ================\n');
 disp(summaryTable);
-writetable(summaryTable,fullfile(outDir,'SSVEP_Oz_Summary_Avg1to3_vs_Avg1to4.csv'));
-fprintf('Summary comparison saved to %s\n',fullfile(outDir,'SSVEP_Oz_Summary_Avg1to3_vs_Avg1to4.csv'));
+writetable(summaryTable,fullfile(outDir,'SSVEP_Oz_Summary_3Conditions.csv'));
+fprintf('Voting table and summary saved in %s\n',outDir);
 
 %% Local functions: base MATLAB only
 function [f,T,P] = localSpectrogramPSD(x,w,noverlap,nfft,Fs)
@@ -622,4 +751,26 @@ h = h/abs(sum(h.*exp(-1i*2*pi*fc*n/Fs)));
 % Reflection padding to reduce edge artifacts; never mix different trials.
 Xp = [flipud(X(2:M+1,:)); X; flipud(X(end-M:end-1,:))];
 Y = conv2(Xp,h,'valid');
+end
+
+function [votePred,isTie,voteCountsAll,totalScore] = localMajorityVote(Pmat,S1,S2,S3)
+% 3-condition majority vote; 1:1:1 ties broken by highest 3-condition score sum.
+nTrials = size(Pmat,1);
+votePred = zeros(nTrials,1);
+isTie = false(nTrials,1);
+voteCountsAll = zeros(nTrials,9);
+totalScore = S1 + S2 + S3;
+for i = 1:nTrials
+    counts = accumarray(Pmat(i,:)',1,[9 1]);
+    voteCountsAll(i,:) = counts';
+    maxVotes = max(counts);
+    candidates = find(counts==maxVotes);
+    if isscalar(candidates)
+        votePred(i) = candidates;
+    else
+        isTie(i) = true;
+        [~,bestIdx] = max(totalScore(i,candidates));
+        votePred(i) = candidates(bestIdx);
+    end
+end
 end
