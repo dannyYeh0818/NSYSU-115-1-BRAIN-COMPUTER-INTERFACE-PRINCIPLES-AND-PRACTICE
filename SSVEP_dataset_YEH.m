@@ -25,7 +25,8 @@ EEG = pop_loadset('filename',file,'filepath',path);
 EEG = eeg_checkset(EEG);
 Fs = EEG.srate;
 chanLabels = {EEG.chanlocs.labels};
-freq = [16 9 10 11 12 13 14 15 8];
+freq = [9 10 11 12 13 14 15 16 17]; % Digit 1..9 -> 9..17 Hz (1-to-1 ascending, zero 2f overlap)
+overridePreprocessedFreq = true;    % Ignore legacy freq stored inside preprocessed .set metadata
 fullWindow = [0 4.5];              % 4.5 s from Event 11 (end exclusive)
 subTrialSec = 0.5;                 % 0.5 second per sliced sub-trial
 numSubTrials = 9;                  % 9 x 0.5-s sub-trials covering 0-4.5 s
@@ -44,7 +45,15 @@ assert(isscalar(artifactLimitUV) && artifactLimitUV>0, ...
 if isfield(EEG,'etc') && isfield(EEG.etc,'sudoku') && ...
         isfield(EEG.etc.sudoku,'labels')
     info = EEG.etc.sudoku;
-    if isfield(info,'freq'), freq = double(info.freq(:))'; end
+    if isfield(info,'freq')
+        storedFreq = double(info.freq(:))';
+        if ~logical(overridePreprocessedFreq)
+            freq = storedFreq;
+        elseif ~isequal(storedFreq, freq)
+            fprintf('Note: Ignoring legacy SET metadata freq [%s] Hz; enforcing configured freq [%s] Hz.\n', ...
+                num2str(storedFreq), num2str(freq));
+        end
+    end
     labels = info.labels;
     Y = double(labels.AnswerNum(:));
     answerEvent = 200+Y;
@@ -760,14 +769,18 @@ fprintf('   Channels (%d): %s\n', numCcaCh, strjoin(ccaChanNames, ', '));
 fprintf('================================================================================\n');
 disp(grandComparisonTable);
 
-% Odd-Hz (9,11,13,15 Hz) vs Even-Hz (8,10,12,14,16 Hz) diagnostic on Majority Vote FBCCA
+% Odd-Hz vs Even-Hz diagnostic on Majority Vote FBCCA (dynamically derived from freq)
+oddFreqList  = freq(mod(round(freq),2)==1);
+evenFreqList = freq(mod(round(freq),2)==0);
 isOddHzTrial = mod(round(reshape(freq(Y),[],1)), 2) == 1;
 if any(isOddHzTrial) && any(~isOddHzTrial)
-    fprintf('Odd-Hz targets (9,11,13,15 Hz, n=%d)  FBCCA Vote Acc -> ScoreAvg: %.2f%% | WaveformAvg: %.2f%%\n', ...
-        sum(isOddHzTrial), 100*mean(modeResults(1).votePredFB(isOddHzTrial)==Y(isOddHzTrial)), ...
+    fprintf('Odd-Hz targets (%s Hz, n=%d)  FBCCA Vote Acc -> ScoreAvg: %.2f%% | WaveformAvg: %.2f%%\n', ...
+        strjoin(string(oddFreqList),','), sum(isOddHzTrial), ...
+        100*mean(modeResults(1).votePredFB(isOddHzTrial)==Y(isOddHzTrial)), ...
         100*mean(modeResults(2).votePredFB(isOddHzTrial)==Y(isOddHzTrial)));
-    fprintf('Even-Hz targets (8,10,12,14,16 Hz, n=%d) FBCCA Vote Acc -> ScoreAvg: %.2f%% | WaveformAvg: %.2f%%\n', ...
-        sum(~isOddHzTrial), 100*mean(modeResults(1).votePredFB(~isOddHzTrial)==Y(~isOddHzTrial)), ...
+    fprintf('Even-Hz targets (%s Hz, n=%d) FBCCA Vote Acc -> ScoreAvg: %.2f%% | WaveformAvg: %.2f%%\n', ...
+        strjoin(string(evenFreqList),','), sum(~isOddHzTrial), ...
+        100*mean(modeResults(1).votePredFB(~isOddHzTrial)==Y(~isOddHzTrial)), ...
         100*mean(modeResults(2).votePredFB(~isOddHzTrial)==Y(~isOddHzTrial)));
 end
 
